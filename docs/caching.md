@@ -174,19 +174,19 @@ cache round-trip entirely.
 `develop-rust-ci.yml` has no shared `setup` job (see that workflow's own
 README section), so its `fmt`, `clippy`, `test`, `build`, `dead-code`,
 `duplicate-code`, and `dependency-audit` jobs each call `setup-rust` with
-their own `cache-key-prefix` (`fmt`, `clippy`, `test`, `build`, ...),
-giving each job its own `${{ runner.os }}-cargo-<prefix>-${{
-hashFiles('Cargo.lock') }}` `actions/cache` entry — `cargo-fmt-`,
-`cargo-clippy-`, `cargo-test-`, `cargo-build-`, etc. — instead of one entry
-shared across every job. Unlike `setup-node-yarn`/`setup-node-pnpm`'s
-generation-3 host-cache (above), `setup-rust` hasn't been migrated off
-`actions/cache` yet — a natural next candidate, since `~/.cargo/registry`/
-`~/.cargo/git` are genuinely content-addressed the same way Yarn's package
-cache is (crate name+version+hash), so they wouldn't even need the
-lockfile-hash-bundle treatment `node_modules` needed. `target/` itself
-would still need to stay out of any such migration — concurrent writers to
-one `target/` dir isn't safe, which is exactly the problem sccache (already
-host-cached, see its own section above) exists to solve instead.
+their own `cache-key-prefix` (`fmt`, `clippy`, `test`, `build`, ...), but
+that prefix only affects the `target/` cache. `setup-rust` splits cargo
+state into two `actions/cache` entries: `~/.cargo/registry`/`~/.cargo/git`
+under one `${{ runner.os }}-cargo-registry-${{ hashFiles('Cargo.lock') }}`
+key shared across every job in the run regardless of `cache-key-prefix`
+(they're identical for any job building the same `Cargo.lock`), and
+`target/` under a per-job `${{ runner.os }}-cargo-target-<prefix>-${{
+hashFiles('Cargo.lock') }}` key — `cargo-target-fmt-`, `cargo-target-
+clippy-`, `cargo-target-test-`, `cargo-target-build-`, etc. — since build
+output genuinely differs per job (different build flags/profile) and
+concurrent writers to one `target/` dir isn't safe, which is exactly the
+problem sccache (already host-cached, see its own section above) exists to
+solve instead.
 
 ### Cache-to-main: read/write split
 
