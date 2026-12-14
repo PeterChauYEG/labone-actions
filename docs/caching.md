@@ -173,20 +173,21 @@ cache round-trip entirely.
 
 `develop-rust-ci.yml` has no shared `setup` job (see that workflow's own
 README section), so its `fmt`, `clippy`, `test`, `build`, `dead-code`,
-`duplicate-code`, and `dependency-audit` jobs each call `setup-rust` with
-their own `cache-key-prefix` (`fmt`, `clippy`, `test`, `build`, ...), but
-that prefix only affects the `target/` cache. `setup-rust` splits cargo
-state into two `actions/cache` entries: `~/.cargo/registry`/`~/.cargo/git`
-under one `${{ runner.os }}-cargo-registry-${{ hashFiles('Cargo.lock') }}`
+`duplicate-code`, and `dependency-audit` jobs each call `setup-rust`
+directly. `setup-rust` restores/caches cargo state in two separate
+`actions/cache` entries: `~/.cargo/registry` and `~/.cargo/git` under a
+single `${{ runner.os }}-cargo-registry-${{ hashFiles('Cargo.lock') }}`
 key shared across every job in the run regardless of `cache-key-prefix`
-(they're identical for any job building the same `Cargo.lock`), and
-`target/` under a per-job `${{ runner.os }}-cargo-target-<prefix>-${{
-hashFiles('Cargo.lock') }}` key — `cargo-target-fmt-`, `cargo-target-
-clippy-`, `cargo-target-test-`, `cargo-target-build-`, etc. — since build
-output genuinely differs per job (different build flags/profile) and
-concurrent writers to one `target/` dir isn't safe, which is exactly the
-problem sccache (already host-cached, see its own section above) exists to
-solve instead.
+— they're genuinely content-addressed the same way Yarn's package cache
+is (crate name+version+hash), so they're identical for any job building
+the same `Cargo.lock` and don't need per-job isolation. `target/` is kept
+separate, under a `${{ runner.os }}-cargo-target-<prefix>-${{
+hashFiles('Cargo.lock') }}` key scoped per-job via each caller's own
+`cache-key-prefix` (`fmt`, `clippy`, `test`, `build`, ...) — concurrent
+writers to one `target/` dir isn't safe, and build output genuinely
+differs per job (different build flags/profile), which is exactly the
+problem sccache (already host-cached, see its own section above) exists
+to solve instead.
 
 ### Cache-to-main: read/write split
 
@@ -225,9 +226,10 @@ Only the push-to-main workflows write:
   fully local install — never writes into the shared store. See
   `cached-script`'s `deps-cache-write` input and the generation-3
   description above.
-- `develop-rust-ci.yml`'s per-job cargo caches (above) are exempt from the
+- `develop-rust-ci.yml`'s cargo caches (above — the shared registry/git
+  cache and the per-job `target/` cache alike) are exempt from the
   explicit `cache-write` gate — `setup-rust` has no such input; its
-  `actions/cache` step always restores+saves. This still fits the overall
+  `actions/cache` steps always restore+save. This still fits the overall
   policy: a PR-branch job's own save is scoped to that PR branch
   (`actions/cache`'s default per-`github.ref` save behavior), never
   overwriting/clobbering `main`'s entry, and a PR job with no branch-scoped
