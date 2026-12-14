@@ -28,7 +28,23 @@ name: Version Bump
 run-name: Version Bump (CalVer)
 
 on:
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      patch-scheme:
+        description: >-
+          Which value fills CalVer's patch component. "hhmm" (the default)
+          uses the UTC time of the bump as HHMM, interpreted as an integer
+          (no leading zero) — this is today's existing behaviour, and the
+          default MUST stay byte-identical to it. "counter" instead uses an
+          incrementing same-day hotfix counter: 0 for the first bump of a
+          given UTC day, 1/2/3/... for each subsequent same-day bump. Pick
+          "counter" when same-day bumps represent discrete hotfixes you want
+          to count (e.g. 26.1214.0, 26.1214.1, 26.1214.2); stick with the
+          "hhmm" default otherwise. An unrecognized value fails the job
+          loudly rather than silently falling back to the default.
+        type: string
+        required: false
+        default: hhmm
 
 # This workflow owns its concurrency group — do NOT also declare
 # `concurrency:` in the caller with this same group. See main-ci.yml's
@@ -71,10 +87,32 @@ jobs:
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
 
+      - name: Validate patch-scheme input
+        # Fail loudly on a typo'd/unknown value instead of letting the
+        # "Generate CalVer version" step below silently fall back to the
+        # default scheme later.
+        run: |
+          case "$PATCH_SCHEME" in
+            hhmm|counter) ;;
+            *)
+              echo "::error::Unsupported patch-scheme input '${PATCH_SCHEME}'. Supported values: 'hhmm' (default), 'counter'."
+              exit 1
+              ;;
+          esac
+        env:
+          PATCH_SCHEME: ${{ inputs.patch-scheme }}
+
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          # fetch-depth: 0 already implies fetch-tags: true (actions/checkout's
+          # default), but this is pinned explicitly because the "counter"
+          # patch-scheme's same-day tag lookup below depends on it: a shallow
+          # or tagless checkout would silently see "no tags today" and
+          # restart the counter at 0, producing a duplicate version and a
+          # failed tag push.
+          fetch-tags: true
           token: ${{ secrets.GH_PAT }}
 
       - name: Self-heal untagged bump commit
@@ -95,7 +133,11 @@ jobs:
           HEAD_SHA=$(git rev-parse HEAD)
           HEAD_MSG=$(git log -1 --format=%s HEAD)
 
-          if [[ "$HEAD_MSG" =~ ^chore:\ bump\ version\ to\ ([0-9]{2}\.[0-9]{4}\.[0-9]{4}) ]]; then
+          # The patch component's width varies by patch-scheme (4-digit HHMM
+          # vs. a 1+-digit same-day counter, and even HHMM itself can be a
+          # single digit for a bump shortly after midnight UTC, e.g. "5" for
+          # 00:05) — match any numeric patch, not a fixed 4 digits.
+          if [[ "$HEAD_MSG" =~ ^chore:\ bump\ version\ to\ ([0-9]{2}\.[0-9]{4}\.[0-9]+) ]]; then
             VERSION="${BASH_REMATCH[1]}"
             TAG="v${VERSION}"
 
@@ -131,11 +173,14 @@ jobs:
           fi
 
       - name: Generate CalVer version
-        # Format: YY.MMDD.<HHMM as integer, UTC, no leading zero> (e.g.
-        # 26.1009.1430, or 26.1009.412 for 04:12 UTC). One merge to main (or
-        # one scheduled run, for mobile callers) is one version — no
-        # same-day patch counter: the HHMM component already makes same-day
-        # bumps distinct.
+        # Format: YY.MMDD.<patch>, UTC. `patch-scheme: hhmm` (the default)
+        # uses HHMM as an integer, no leading zero (e.g. 26.1009.1430, or
+        # 26.1009.412 for 04:12 UTC) — one merge to main (or one scheduled
+        # run, for mobile callers) is one version, and the HHMM component
+        # already makes same-day bumps distinct, so there's no same-day
+        # patch counter in this scheme. `patch-scheme: counter` instead uses
+        # an incrementing same-day hotfix counter: 0 for the first bump of a
+        # UTC day, 1/2/3/... for each subsequent same-day bump.
         if: steps.check.outputs.bumped == 'true'
         id: calver
         run: |
@@ -144,17 +189,55 @@ jobs:
             exit 1
           fi
 
-          # Cargo's semver parser (unlike npm's) rejects a leading zero in
-          # any numeric component, so a plain zero-padded %H%M (e.g. "0412")
-          # would produce an invalid patch version for every run before
-          # 10:00 UTC. The 10# prefix forces base-10 interpretation of the
-          # zero-padded string (without it, bash's arithmetic context would
-          # try — and fail — to parse it as octal) and strips the leading
-          # zero as a natural side effect of integer conversion.
-          NEW_VERSION="$(date -u +"%y.%m%d").$((10#$(date -u +%H%M)))"
+          YY_MMDD="$(date -u +"%y.%m%d")"
+
+          case "$PATCH_SCHEME" in
+            hhmm)
+              # Cargo's semver parser (unlike npm's) rejects a leading zero
+              # in any numeric component, so a plain zero-padded %H%M (e.g.
+              # "0412") would produce an invalid patch version for every run
+              # before 10:00 UTC. The 10# prefix forces base-10
+              # interpretation of the zero-padded string (without it, bash's
+              # arithmetic context would try — and fail — to parse it as
+              # octal) and strips the leading zero as a natural side effect
+              # of integer conversion.
+              PATCH="$((10#$(date -u +%H%M)))"
+              ;;
+            counter)
+              # Find the highest existing same-day counter tag (if any) and
+              # emit one past it; emit 0 if today has no tags yet. Sort
+              # numerically, not lexically, so "10" is recognized as greater
+              # than "9". Robust to: no tags in the repo at all, tags that
+              # don't match this exact pattern, and tags from other days
+              # (git tag -l's glob only matches today's YY.MMDD prefix).
+              YY_MMDD_ESCAPED="${YY_MMDD//./\\.}"
+              HIGHEST=-1
+              while IFS= read -r tag; do
+                [[ -z "$tag" ]] && continue
+                if [[ "$tag" =~ ^v${YY_MMDD_ESCAPED}\.([0-9]+)$ ]]; then
+                  n="${BASH_REMATCH[1]}"
+                  if (( 10#$n > HIGHEST )); then
+                    HIGHEST=$((10#$n))
+                  fi
+                fi
+              done < <(git tag -l "v${YY_MMDD}.*")
+              PATCH=$((HIGHEST + 1))
+              ;;
+            *)
+              # Already validated by "Validate patch-scheme input" above;
+              # this is an unreachable defensive fallback, not a silent
+              # default.
+              echo "::error::Unsupported patch-scheme input '${PATCH_SCHEME}'."
+              exit 1
+              ;;
+          esac
+
+          NEW_VERSION="${YY_MMDD}.${PATCH}"
 
           echo "new_version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
           echo "New version: $NEW_VERSION"
+        env:
+          PATCH_SCHEME: ${{ inputs.patch-scheme }}
 
       - name: Bump version in all files
         if: steps.check.outputs.bumped == 'true'

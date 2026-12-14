@@ -208,11 +208,34 @@ jobs:
 And `version-bump.yml` (requires the caller repo to have its own
 `./scripts/bump-version.sh <new-version>` — that script is repo-specific
 (which files carry a version string varies per repo) and is deliberately
-not centralized here). Version strings are CalVer: `YY.MMDD.HHMM`, UTC —
-the date part is zero-padded but the HHMM part is interpreted as an
-integer, so it has no leading zero (e.g. `26.1009.1430`, or `26.1009.412`
-for 04:12 UTC — Cargo's semver parser rejects leading zeros in numeric
-components, unlike npm's).
+not centralized here). Version strings are CalVer: `YY.MMDD.<patch>`, UTC
+— the date part is always zero-padded. The patch component depends on the
+`patch-scheme` input (`workflow_call`, optional, default `hhmm`):
+
+- `hhmm` (the default) — the UTC time of the bump, interpreted as an
+  integer, so it has no leading zero (e.g. `26.1009.1430`, or `26.1009.412`
+  for 04:12 UTC — Cargo's semver parser rejects leading zeros in numeric
+  components, unlike npm's). One merge to main (or one scheduled run, for
+  mobile callers) is one version; HHMM already makes same-day bumps
+  distinct, so there's no same-day patch counter in this scheme.
+- `counter` — an incrementing same-day hotfix counter instead of HHMM: `0`
+  for the first bump of a given UTC day, `1`/`2`/`3`/... for each
+  subsequent same-day bump (e.g. `26.1214.0`, then `26.1214.1` for a
+  same-day hotfix). Pick this when same-day bumps represent discrete
+  hotfixes you want to count; stick with the `hhmm` default otherwise.
+
+A caller that passes no `patch-scheme` gets the exact `hhmm` behaviour
+above — this default must never change. An unrecognized `patch-scheme`
+value fails the job loudly rather than silently falling back.
+
+```yaml
+jobs:
+  version-bump:
+    uses: PeterChauYEG/labone-actions/.github/workflows/version-bump.yml@main
+    with:
+      patch-scheme: counter
+    secrets: inherit
+```
 
 **Every repo bumps on every merge to main, except mobile repos, which bump
 on a schedule instead** (mobile's build pipeline is expensive enough that
