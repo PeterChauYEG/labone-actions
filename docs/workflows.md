@@ -927,3 +927,14 @@ checkout auth error.
 version strings in the repo's files, which varies per repo, so it is
 deliberately not centralized here. Call it with `secrets: inherit`; see the
 caller example above.
+
+**`workflow_call` input: `patch-scheme`** (string, optional, default
+`hhmm`) — selects CalVer's patch component. `hhmm` (the default, and the
+only behaviour that existed before this input was added — a caller passing
+nothing gets byte-identical version strings to before) uses the UTC bump
+time as an integer (no leading zero). `counter` uses an incrementing
+same-day hotfix counter instead (`0`, `1`, `2`, ... per UTC day), looked up
+from existing `vYY.MMDD.*` tags — which is why `Checkout code` pins
+`fetch-tags: true` explicitly. An unrecognized value fails the job before
+checkout. See README.md's `version-bump.yml` section for the full
+comparison and an example caller.
