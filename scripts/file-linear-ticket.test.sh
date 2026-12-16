@@ -51,7 +51,7 @@ for arg in "$@"; do
     echo "TEAM_OR_STATE_LOOKUP_CALLED" >> "$MOCK_LOG"
   fi
 done
-echo '{"data":{"issues":{"nodes":[{"id":"abc-123","identifier":"LAB-999","url":"https://linear.app/x/LAB-999","createdAt":"2024-01-01T00:00:00.000Z"}]}}}'
+echo '{"data":{"issues":{"nodes":[{"id":"abc-123","identifier":"LAB-999","url":"https://linear.app/x/LAB-999","createdAt":"2024-01-01T00:00:00.000Z","state":{"type":"started"}}]}}}'
 EOF
 chmod +x "$mock_bin/curl"
 
@@ -59,7 +59,7 @@ log_file="$(mktemp)"
 output=$(PATH="$mock_bin:$PATH" MOCK_LOG="$log_file" LINEAR_API_KEY="fake" \
   GITHUB_REPOSITORY="PeterChauYEG/labone-actions" PR_NUMBER=42 PR_URL="https://x/pr/42" RUN_URL="https://x/run/1" \
   bash "$script" actionlint 2>&1)
-assert_contains "$output" "existing open ticket LAB-999" "dedups against existing open ticket"
+assert_contains "$output" "existing ticket LAB-999" "dedups against existing open ticket"
 assert_contains "$(cat "$log_file")" "COMMENT_CALLED" "posts a comment instead of creating a duplicate"
 assert_not_contains "$(cat "$log_file")" "TEAM_OR_STATE_LOOKUP_CALLED" "lazy lookup: team/state are never resolved on the dedup-only path"
 rm -f "$log_file"
@@ -105,10 +105,10 @@ else
 fi
 assert_contains "$title_pr1" "actionlint: labone-actions" "dedup search title prefix omits PR number"
 if grep -q 'nin.*completed.*cancelled.*duplicate' "$log_file"; then
-  echo "PASS: dedup search excludes duplicate/cancelled/completed states"
-else
-  echo "FAIL: dedup search excludes duplicate/cancelled/completed states"
+  echo "FAIL: dedup search must not filter out any ticket state"
   fail=1
+else
+  echo "PASS: dedup search does not filter out any ticket state"
 fi
 rm -f "$log_file"
 
@@ -191,14 +191,39 @@ empty_groups_file="$(mktemp)"
 echo '[]' > "$empty_groups_file"
 cat > "$mock_bin/curl" <<'EOF'
 #!/usr/bin/env bash
-echo '{"data":{"issues":{"nodes":[{"id":"abc-123","identifier":"LAB-999","url":"https://linear.app/x/LAB-999","createdAt":"2024-01-01T00:00:00.000Z"}]}}}'
+echo '{"data":{"issues":{"nodes":[{"id":"abc-123","identifier":"LAB-999","url":"https://linear.app/x/LAB-999","createdAt":"2024-01-01T00:00:00.000Z","state":{"type":"started"}}]}}}'
 EOF
 chmod +x "$mock_bin/curl"
 output=$(PATH="$mock_bin:$PATH" LINEAR_API_KEY="fake" \
   GITHUB_REPOSITORY="PeterChauYEG/labone-actions" PR_NUMBER=10 PR_URL="https://x/pr/10" RUN_URL="https://x/run/4" \
   bash "$script" duplicate-code /dev/null "$empty_groups_file" 2>&1)
-assert_contains "$output" "existing open ticket LAB-999" "empty groups array falls back to flat mode"
+assert_contains "$output" "existing ticket LAB-999" "empty groups array falls back to flat mode"
 rm -f "$empty_groups_file"
+
+log_file="$(mktemp)"
+cat > "$mock_bin/curl" <<'EOF'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  if [[ "$arg" == *"commentCreate"* || "$arg" == *"issueId"* ]]; then
+    echo '{"data":{"commentCreate":{"success":true}}}'
+    echo "COMMENT_CALLED" >> "$MOCK_LOG"
+    exit 0
+  fi
+  if [[ "$arg" == *"teams"* || "$arg" == *"workflowStates"* ]]; then
+    echo "TEAM_OR_STATE_LOOKUP_CALLED" >> "$MOCK_LOG"
+  fi
+done
+echo '{"data":{"issues":{"nodes":[{"id":"done-123","identifier":"LAB-800","url":"https://linear.app/x/LAB-800","createdAt":"2024-01-01T00:00:00.000Z","state":{"type":"completed"}}]}}}'
+EOF
+chmod +x "$mock_bin/curl"
+
+output=$(PATH="$mock_bin:$PATH" MOCK_LOG="$log_file" LINEAR_API_KEY="fake" \
+  GITHUB_REPOSITORY="PeterChauYEG/labone-actions" PR_NUMBER=55 PR_URL="https://x/pr/55" RUN_URL="https://x/run/6" \
+  bash "$script" max-lines 2>&1)
+assert_contains "$output" "existing ticket LAB-800" "a Done (completed) ticket still matches and suppresses creation"
+assert_contains "$(cat "$log_file")" "COMMENT_CALLED" "comments on the Done ticket instead of filing a new duplicate"
+assert_not_contains "$(cat "$log_file")" "TEAM_OR_STATE_LOOKUP_CALLED" "lazy lookup: team/state are never resolved when a Done ticket matches"
+rm -f "$log_file"
 
 ticket_ref_groups_file="$(mktemp)"
 cat > "$ticket_ref_groups_file" <<'EOF'

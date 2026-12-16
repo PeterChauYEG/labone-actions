@@ -34,9 +34,9 @@ Run: ${RUN_URL}
 file_ticket_or_comment() {
   local title="$1" title_prefix="$2" description_body="$3"
 
-  local search_query search_response oldest_match existing_id existing_identifier
+  local search_query search_response match existing_id existing_identifier
   search_query=$(jq -n --arg titlePrefix "$title_prefix" '{
-    query: "query($titlePrefix: String!) { issues(filter: { team: { key: { eq: \"LAB\" } }, state: { type: { nin: [\"completed\", \"cancelled\", \"duplicate\"] } }, title: { startsWith: $titlePrefix } }, first: 25) { nodes { id identifier url createdAt } } }",
+    query: "query($titlePrefix: String!) { issues(filter: { team: { key: { eq: \"LAB\" } }, title: { startsWith: $titlePrefix } }, first: 25) { nodes { id identifier url createdAt state { type } } } }",
     variables: { titlePrefix: $titlePrefix }
   }')
 
@@ -45,12 +45,15 @@ file_ticket_or_comment() {
     -H "Content-Type: application/json" \
     -d "$search_query")
 
-  oldest_match=$(echo "$search_response" | jq -c '[.data.issues.nodes[]?] | sort_by(.createdAt) | .[0] // empty')
-  existing_id=$(echo "$oldest_match" | jq -r '.id // empty')
-  existing_identifier=$(echo "$oldest_match" | jq -r '.identifier // empty')
+  match=$(echo "$search_response" | jq -c '
+    ([.data.issues.nodes[]?] | sort_by(.createdAt)) as $nodes
+    | ($nodes | map(select(.state.type as $t | (["completed", "cancelled", "duplicate"] | index($t)) | not)) | .[0]) // $nodes[0] // empty
+  ')
+  existing_id=$(echo "$match" | jq -r '.id // empty')
+  existing_identifier=$(echo "$match" | jq -r '.identifier // empty')
 
   if [[ -n "$existing_id" ]]; then
-    echo "[file-linear-ticket] existing open ticket $existing_identifier for \"$title_prefix*\" — commenting instead of creating a duplicate"
+    echo "[file-linear-ticket] existing ticket $existing_identifier for \"$title_prefix*\" — commenting instead of creating a duplicate"
     local comment_body comment_json
     comment_body="Still failing on PR #${PR_NUMBER} as of ${RUN_URL}."
     comment_json=$(jq -n --arg issueId "$existing_id" --arg body "$comment_body" \

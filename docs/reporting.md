@@ -34,11 +34,13 @@ that:
 3. Files a Linear ticket — one "File Linear ticket for `<job>`" step per
    reporting job, each gated on `needs.<job>.outputs.outcome == 'failure'`
    — via `scripts/file-linear-ticket.sh <job-name> <report-file>`.
-   `file-linear-ticket.sh`'s own dedup logic (search for an already-open
-   ticket with this exact per-PR-per-job title before creating a new one,
-   comment "still failing" on it instead of duplicating) is completely
-   unchanged — it's just invoked from this one job N times now, instead of
-   from N different jobs each calling it once.
+   `file-linear-ticket.sh`'s own dedup logic (search for a ticket with this
+   exact per-PR-per-job title in **any** state — not just an open one —
+   before creating a new one; preferring an open match when more than one
+   exists, otherwise the oldest; commenting "still failing" on it instead of
+   duplicating) is completely unchanged in shape — it's just invoked from
+   this one job N times now, instead of from N different jobs each calling
+   it once.
 
 `danger-comment` is always excluded from that workflow's `required-checks`
 `needs:` list, same as `dead-code`/`duplicate-code` always were — it's
