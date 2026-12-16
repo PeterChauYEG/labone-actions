@@ -18,7 +18,7 @@ ci_failure_key="ci-failure:${repo_name}:${workflow_name}"
 ci_failure_marker="<!-- ci-failure-key: ${ci_failure_key} -->"
 
 search_query=$(jq -n --arg descriptionContains "$ci_failure_marker" '{
-  query: "query($descriptionContains: String!) { issues(filter: { team: { key: { eq: \"LAB\" } }, state: { type: { nin: [\"completed\", \"cancelled\", \"duplicate\"] } }, description: { contains: $descriptionContains } }, first: 1) { nodes { id identifier url } } }",
+  query: "query($descriptionContains: String!) { issues(filter: { team: { key: { eq: \"LAB\" } }, description: { contains: $descriptionContains } }, orderBy: updatedAt, first: 50) { nodes { id identifier url state { type } } } }",
   variables: { descriptionContains: $descriptionContains }
 }')
 
@@ -27,11 +27,19 @@ search_response=$(curl -s -X POST https://api.linear.app/graphql \
   -H "Content-Type: application/json" \
   -d "$search_query")
 
-existing_id=$(echo "$search_response" | jq -r '.data.issues.nodes[0].id // empty')
-existing_identifier=$(echo "$search_response" | jq -r '.data.issues.nodes[0].identifier // empty')
+non_terminal_types='["completed", "cancelled", "duplicate"]'
+
+existing=$(echo "$search_response" | jq -r --argjson terminal "$non_terminal_types" '
+  [.data.issues.nodes[]] as $nodes
+  | ($nodes | map(select(.state.type as $t | ($terminal | index($t)) | not)) | .[0]) // $nodes[0]
+  // empty
+')
+
+existing_id=$(echo "$existing" | jq -r '.id // empty')
+existing_identifier=$(echo "$existing" | jq -r '.identifier // empty')
 
 if [[ -n "$existing_id" ]]; then
-  echo "[file-ci-failure-ticket] existing open ticket $existing_identifier — commenting instead of creating a duplicate"
+  echo "[file-ci-failure-ticket] existing ticket $existing_identifier — commenting instead of creating a duplicate"
   comment_body="Still failing: \`${workflow_name}\` on main as of ${run_url}."
   comment_json=$(jq -n --arg issueId "$existing_id" --arg body "$comment_body" \
     '{query:"mutation($issueId:String!,$body:String!){commentCreate(input:{issueId:$issueId,body:$body}){success}}", variables:{issueId:$issueId, body:$body}}')
