@@ -469,13 +469,26 @@ run, so listing an extra workflow that happens to be healthy costs nothing.
 See `.github/workflows/ci-monitor.yml` in this repo for a working example
 (watching its own `ci.yml`).
 
-Ticket dedup here is a plain per-repo title match (`🔴 CI failing on main:
-<repo>`) rather than `file-linear-ticket.sh`'s title-prefix/job-scoped
-search — deliberately coarser, since the point is one open ticket per
-broken repo regardless of which job or workflow broke it. Once that ticket
-is resolved (main is green again and someone marks it done), the next
-failure files a fresh one. Required secret: `LINEAR_API_KEY` (same secret
-`file-linear-ticket.sh` already uses).
+Ticket dedup here searches for a ticket carrying this repo+workflow's
+`<!-- ci-failure-key: ... -->` marker in **any** state — not just a
+non-`completed`/`cancelled`/`duplicate` one. If a match exists (even one
+already marked Done), the script comments on it instead of filing a new
+ticket, preferring an open (non-terminal) match when more than one exists,
+otherwise the most recently updated match. This is deliberate: marking the
+old ticket Done doesn't mean the underlying flakiness is actually gone, and
+re-opening/commenting on it keeps history in one place instead of spawning
+a fresh duplicate every time main goes red again for the same repo/workflow
+(see LAB-6058, which fixed exactly this — a stale ticket marked Done was
+getting re-created as a new ticket on the next failure).
+
+A `concurrency` group keyed on the calling repository
+(`ci-failure-monitor-${{ github.repository }}`, `cancel-in-progress:
+false`) also serialises this workflow per repo, so two `workflow_run`
+events firing in the same second (observed producing duplicate LAB-6056/
+LAB-6057 tickets for the same repo) can't both run the search-then-file
+sequence concurrently and each miss the other's not-yet-created ticket.
+Required secret: `LINEAR_API_KEY` (same secret `file-linear-ticket.sh`
+already uses).
 
 Before filing, a `classify` step calls the Anthropic Messages API directly
 (`scripts/classify-ci-failure.sh`) with the failed run's job/step names, and

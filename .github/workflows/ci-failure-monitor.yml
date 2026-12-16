@@ -46,6 +46,17 @@ permissions:
   actions: read
   contents: read
 
+# Two main-branch CI runs can complete within the same second and both
+# trigger this monitor concurrently, each searching Linear before the
+# other's ticket exists - the race that produced duplicate LAB-6056/
+# LAB-6057 tickets for the same repo. Serialising per calling repository
+# (cancel-in-progress: false, so a second failure's run still files/
+# comments after the first finishes, rather than being dropped) closes
+# that window.
+concurrency:
+  group: ci-failure-monitor-${{ github.repository }}
+  cancel-in-progress: false
+
 jobs:
   monitor:
     name: monitor
