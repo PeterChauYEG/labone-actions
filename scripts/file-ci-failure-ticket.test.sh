@@ -50,13 +50,39 @@ chmod +x "$mock_bin/curl"
 output=$(PATH="$mock_bin:$PATH" MOCK_LOG="$log_file" LINEAR_API_KEY="fake" \
   GITHUB_REPOSITORY="PeterChauYEG/labone-actions" \
   bash "$script" "CI" "https://x/run/1" 2>&1)
-assert_contains "$output" "existing open ticket LAB-999" "dedups against existing open ticket"
+assert_contains "$output" "existing ticket LAB-999 — commenting instead of creating a duplicate" "dedups against existing ticket regardless of state"
 if grep -q 'ci-failure-key: ci-failure:labone-actions:CI' "$log_file"; then
   echo "PASS: dedup search matches on the stable ci-failure-key marker in the description"
 else
   echo "FAIL: dedup search matches on the stable ci-failure-key marker in the description"
   fail=1
 fi
+rm -f "$log_file"
+
+log_file="$(mktemp)"
+cat > "$mock_bin/curl" <<'EOF'
+#!/usr/bin/env bash
+payload=""
+for arg in "$@"; do
+  if [[ "$arg" == "@-" ]]; then
+    payload="$(cat)"
+    break
+  fi
+done
+haystack="$*$payload"
+echo "$haystack" >> "$MOCK_LOG"
+if [[ "$haystack" == *"commentCreate"* || "$haystack" == *"issueId"* ]]; then
+  echo '{"data":{"commentCreate":{"success":true}}}'
+  exit 0
+fi
+echo '{"data":{"issues":{"nodes":[{"id":"done-456","identifier":"LAB-998","url":"https://linear.app/x/LAB-998","state":{"type":"completed"}}]}}}'
+EOF
+chmod +x "$mock_bin/curl"
+
+output=$(PATH="$mock_bin:$PATH" MOCK_LOG="$log_file" LINEAR_API_KEY="fake" \
+  GITHUB_REPOSITORY="PeterChauYEG/labone-actions" \
+  bash "$script" "CI" "https://x/run/1" 2>&1)
+assert_contains "$output" "existing ticket LAB-998 — commenting instead of creating a duplicate" "dedups against a Done ticket by commenting instead of creating a duplicate"
 rm -f "$log_file"
 
 log_file="$(mktemp)"
