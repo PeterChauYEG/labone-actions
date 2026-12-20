@@ -32,15 +32,80 @@ name: CI Failure Monitor
 # `github.event.workflow_run.*` below resolves correctly even though this
 # file itself declares `on: workflow_call`, not `on: workflow_run`.
 #
-# Before filing, a `classify` step asks Claude (direct Anthropic Messages
-# API call, scoped `ANTHROPIC_API_KEY` secret via `secrets: inherit`) to
-# judge whether this failure looks like a transient flake or a genuine
-# break - see scripts/classify-ci-failure.sh. If that secret is unset or
-# the API call fails, the script fails open (`echo file`) so the
-# deterministic filing path below always still runs - a dropped ticket is
-# worse than an occasional flake ticket.
+# Before filing, a `classify` step (scripts/classify-ci-failure.sh,
+# LAB-5961) deterministically decides `regression` / `flake` / `infra` from
+# the triggering run's per-job conclusions plus a log-pattern match on the
+# failed job's log - no agent/LLM call (that is explicitly out of scope for
+# this pass). Only `regression` runs the filing step below; `flake`/`infra`
+# are recorded in the job summary and no ticket is filed.
+#
+# Classification is a FILTER on top of the always-correct deterministic
+# filing path, never a gate that can drop a ticket on its own: the
+# `classify` step treats a non-zero script exit, or stdout that isn't
+# exactly one of `regression`/`flake`/`infra`, as `regression` too (fail
+# OPEN - a dropped ticket is worse than an occasional flake/infra ticket).
+# `force_classify_failure` is a TEST-ONLY input used to demonstrate that
+# fail-open behaviour on demand (LAB-5961 PR description has the two demo
+# runs); it defaults to '' (no-op) and every real caller leaves it unset,
+# so no existing develop-*-ci.yml-style caller needs any change.
 on:
   workflow_call:
+    inputs:
+      force_classify_failure:
+        description: >-
+          TEST ONLY. Set to "exit_nonzero" or "empty_output" to force the
+          classify step into that failure mode, to demonstrate fail-open.
+          Leave unset ('') for normal operation - every real caller does.
+        required: false
+        type: string
+        default: ''
+      workflow_name:
+        description: 'TEST ONLY. Stand-in workflow name for a manual test run.'
+        required: false
+        type: string
+        default: ''
+      run_url:
+        description: 'TEST ONLY. Stand-in run URL for a manual test run.'
+        required: false
+        type: string
+        default: ''
+      run_id:
+        description: 'TEST ONLY. Stand-in run id for a manual test run.'
+        required: false
+        type: string
+        default: ''
+    outputs:
+      class:
+        description: >-
+          The classification decided for this run: `regression`, `flake`,
+          or `infra`. A caller that wants this (none currently do - see
+          README.md) reads it as `needs.monitor.outputs.class` on the job
+          that calls this workflow via `uses:`.
+        value: ${{ jobs.monitor.outputs.class }}
+  workflow_dispatch:
+    inputs:
+      force_classify_failure:
+        description: >-
+          TEST ONLY. Set to "exit_nonzero" or "empty_output" to force the
+          classify step into that failure mode, to demonstrate fail-open.
+        required: false
+        type: string
+        default: ''
+      workflow_name:
+        description: 'TEST ONLY. Stand-in workflow name for a manual test run.'
+        required: false
+        type: string
+        default: 'manual-test'
+      run_url:
+        description: 'TEST ONLY. Stand-in run URL for a manual test run.'
+        required: false
+        type: string
+        default: ''
+      run_id:
+        description: 'TEST ONLY. Stand-in run id for a manual test run.'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   actions: read
@@ -64,10 +129,14 @@ jobs:
     # is also 'success', 'cancelled', 'skipped', etc. `cancelled` is
     # deliberately excluded: a superseded run getting cancelled by a newer
     # push (see main-*-ci.yml's `cancel-in-progress: true`) isn't a real
-    # breakage.
-    if: github.event.workflow_run.conclusion == 'failure'
+    # breakage. `workflow_dispatch` is also allowed through, TEST ONLY, so
+    # the fail-open demonstration runs (LAB-5961) can be triggered by hand
+    # without a real workflow_run event.
+    if: github.event.workflow_run.conclusion == 'failure' || github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, catfood, catfood-minimal]
     timeout-minutes: 10
+    outputs:
+      class: ${{ steps.classify.outputs.class }}
     permissions:
       contents: read
     steps:
@@ -77,21 +146,61 @@ jobs:
       - name: Classify CI failure
         id: classify
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GH_TOKEN: ${{ secrets.GH_PAT }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          FORCE_CLASSIFY_FAILURE: ${{ inputs.force_classify_failure }}
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name || inputs.workflow_name }}
+          RUN_URL: ${{ github.event.workflow_run.html_url || inputs.run_url }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
         run: |
+          set +e
           verdict=$(bash labone-actions/scripts/classify-ci-failure.sh \
-            "${{ github.event.workflow_run.name }}" \
-            "${{ github.event.workflow_run.html_url }}" \
-            "${{ github.event.workflow_run.id }}")
-          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+            "$WORKFLOW_NAME" "$RUN_URL" "$RUN_ID" /tmp/classify-reason.txt)
+          rc=$?
+          set -e
+
+          reason=""
+          if [[ -f /tmp/classify-reason.txt ]]; then
+            reason=$(cat /tmp/classify-reason.txt)
+          fi
+
+          if [[ $rc -ne 0 ]]; then
+            class="regression"
+            reason="classify script exited non-zero (rc=$rc) - failing open to regression"
+          elif [[ "$verdict" != "regression" && "$verdict" != "flake" && "$verdict" != "infra" ]]; then
+            class="regression"
+            reason="classify script returned unexpected value '$verdict' - failing open to regression"
+          else
+            class="$verdict"
+          fi
+
+          echo "class=$class" >> "$GITHUB_OUTPUT"
+          {
+            echo "reason<<CLASSIFY_REASON_EOF"
+            echo "$reason"
+            echo "CLASSIFY_REASON_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "[ci-failure-monitor] class=$class reason=$reason"
+          {
+            echo "### CI failure classification"
+            echo ""
+            echo "- **class:** \`$class\`"
+            echo "- **reason:** $reason"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: File CI failure ticket
-        if: steps.classify.outputs.verdict != 'skip'
+        if: steps.classify.outputs.class == 'regression'
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           bash labone-actions/scripts/file-ci-failure-ticket.sh \
-            "${{ github.event.workflow_run.name }}" \
-            "${{ github.event.workflow_run.html_url }}"
+            "${{ github.event.workflow_run.name || inputs.workflow_name }}" \
+            "${{ github.event.workflow_run.html_url || inputs.run_url }}"
+      - name: Record skipped filing
+        if: steps.classify.outputs.class != 'regression'
+        run: |
+          {
+            echo ""
+            echo "No ticket filed - classified as \`${{ steps.classify.outputs.class }}\`, not \`regression\`."
+          } >> "$GITHUB_STEP_SUMMARY"

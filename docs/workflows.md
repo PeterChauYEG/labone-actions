@@ -490,13 +490,46 @@ sequence concurrently and each miss the other's not-yet-created ticket.
 Required secret: `LINEAR_API_KEY` (same secret `file-linear-ticket.sh`
 already uses).
 
-Before filing, a `classify` step calls the Anthropic Messages API directly
-(`scripts/classify-ci-failure.sh`) with the failed run's job/step names, and
-asks it to judge transient flake vs. genuine failure. Optional secret:
-`ANTHROPIC_API_KEY`. If that secret is unset, or the API call fails for any
-reason, the script prints `file` and the ticket still gets filed — the
-classifier is a filter on top of the deterministic path, never a gate that
-can drop a ticket.
+### Classification (LAB-5961)
+
+Before filing, a `classify` step (`scripts/classify-ci-failure.sh`)
+deterministically decides one of three classes - **no agent/LLM call**:
+
+- `regression` - the filing step runs with the same script and the same
+  arguments as if classification didn't exist. This is also the fail-open
+  default (see below).
+- `flake` - a known transient-flake log pattern matched on the failed job's
+  log (e.g. a known-flaky-test marker, a transient network error like
+  `ECONNRESET`/`ETIMEDOUT`). No ticket is filed.
+- `infra` - either every job in the triggering run reports `skipped` (the
+  `closed`-event/all-skipped false-signal shape - nothing executed, so
+  there's nothing to regress), or a known runner/infra-outage log pattern
+  matched (e.g. "lost communication with the server", "No space left on
+  device"). No ticket is filed.
+
+Inputs to the decision: the triggering run's per-job conclusions (fetched
+via `gh api .../actions/runs/<id>/jobs`) and a `grep` pattern match against
+the failed job's log (`gh run view --log-failed`). A required job reporting
+`skipped` is never read as a pass on its own - with zero jobs reporting
+`failure` but at least one `skipped`, the step falls through to
+`regression` rather than inferring success or guessing `flake`.
+
+**Fail-open.** The classifier is a filter sitting on top of the
+always-correct deterministic filing path, never a gate that can drop a
+ticket: the `classify` step treats a non-zero exit from the script, or any
+stdout value other than exactly `regression`/`flake`/`infra`, the same as
+`regression` - the ticket still gets filed. The job summary records which
+class fired and why in every case.
+
+**Testing this.** `force_classify_failure` (optional `workflow_call`/
+`workflow_dispatch` input, default `''`) forces the classify script into
+`exit_nonzero` or `empty_output` for an on-demand fail-open demonstration;
+every real caller leaves it unset, so this is a no-op for normal operation.
+A caller job that invokes this reusable workflow via `uses:` can read the
+decision as `needs.<job-id>.outputs.class` (value: `regression` / `flake` /
+`infra`) if it ever needs the verdict itself, though no current caller does
+- the `monitor` job here handles filing/skipping internally, so this output
+exists for a future caller, not a required wiring step for existing ones.
 
 **mecha-industries org repos**: this reusable workflow can't be called
 cross-org (`PeterChauYEG/labone-actions` is a personal-account repo; org
