@@ -32,15 +32,27 @@ name: CI Failure Monitor
 # `github.event.workflow_run.*` below resolves correctly even though this
 # file itself declares `on: workflow_call`, not `on: workflow_run`.
 #
-# Before filing, a `classify` step asks Claude (direct Anthropic Messages
-# API call, scoped `ANTHROPIC_API_KEY` secret via `secrets: inherit`) to
-# judge whether this failure looks like a transient flake or a genuine
-# break - see scripts/classify-ci-failure.sh. If that secret is unset or
-# the API call fails, the script fails open (`echo file`) so the
-# deterministic filing path below always still runs - a dropped ticket is
-# worse than an occasional flake ticket.
+# Before filing, a `classify` step (LAB-5961) deterministically decides
+# `regression` / `flake` / `infra` from the workflow-run + per-job
+# conclusions plus a log-pattern match over failed step names - no agent
+# call, see scripts/classify-ci-failure.sh. Only `flake`/`infra` skip
+# filing; `regression` files exactly like today. The classify step always
+# runs with `continue-on-error: true` and the filing step's own `if:`
+# treats anything other than an exact `flake`/`infra` match (a non-zero
+# exit, an empty value, an unrecognised value) as "file" - a dropped
+# ticket is worse than an occasional flake ticket, so this is a filter
+# sitting on top of a path that still works when the filter breaks.
 on:
   workflow_call:
+    inputs:
+      classify_enabled:
+        description: >-
+          Set false to bypass deterministic classification entirely and
+          always file (same behaviour as before LAB-5961). Optional,
+          defaults to true - no existing caller needs to set this.
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   actions: read
@@ -76,18 +88,25 @@ jobs:
           token: ${{ secrets.GH_PAT }}
       - name: Classify CI failure
         id: classify
+        if: inputs.classify_enabled
+        continue-on-error: true
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GH_TOKEN: ${{ secrets.GH_PAT }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          verdict=$(bash labone-actions/scripts/classify-ci-failure.sh \
+          bash labone-actions/scripts/classify-ci-failure.sh \
+            "${{ github.event.workflow_run.id }}" \
+            "${{ github.event.workflow_run.event }}" \
             "${{ github.event.workflow_run.name }}" \
-            "${{ github.event.workflow_run.html_url }}" \
-            "${{ github.event.workflow_run.id }}")
-          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+            "${{ github.event.workflow_run.html_url }}"
+      # Fail-open: anything other than an exact `flake`/`infra` class from a
+      # successful classify step - a non-zero exit (steps.classify.outcome
+      # == 'failure'), an empty value, or an unrecognised value - files a
+      # ticket, exactly like before LAB-5961.
       - name: File CI failure ticket
-        if: steps.classify.outputs.verdict != 'skip'
+        if: >-
+          steps.classify.outcome == 'failure' ||
+          (steps.classify.outputs.class != 'flake' && steps.classify.outputs.class != 'infra')
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -95,3 +114,14 @@ jobs:
           bash labone-actions/scripts/file-ci-failure-ticket.sh \
             "${{ github.event.workflow_run.name }}" \
             "${{ github.event.workflow_run.html_url }}"
+      - name: Record skipped-filing classification in job summary
+        if: >-
+          steps.classify.outcome == 'success' &&
+          (steps.classify.outputs.class == 'flake' || steps.classify.outputs.class == 'infra')
+        run: |
+          {
+            echo "### CI failure classification"
+            echo "- Class: \`${{ steps.classify.outputs.class }}\`"
+            echo "- Reason: ${{ steps.classify.outputs.reason }}"
+            echo "- No ticket filed."
+          } >> "$GITHUB_STEP_SUMMARY"
