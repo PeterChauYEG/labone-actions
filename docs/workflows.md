@@ -490,13 +490,32 @@ sequence concurrently and each miss the other's not-yet-created ticket.
 Required secret: `LINEAR_API_KEY` (same secret `file-linear-ticket.sh`
 already uses).
 
-Before filing, a `classify` step calls the Anthropic Messages API directly
-(`scripts/classify-ci-failure.sh`) with the failed run's job/step names, and
-asks it to judge transient flake vs. genuine failure. Optional secret:
-`ANTHROPIC_API_KEY`. If that secret is unset, or the API call fails for any
-reason, the script prints `file` and the ticket still gets filed — the
-classifier is a filter on top of the deterministic path, never a gate that
-can drop a ticket.
+Before filing, a `classify` step (LAB-5961, `scripts/classify-ci-failure.sh`)
+deterministically decides one of three classes from the failed run's
+`workflow_run.event`, its per-job conclusions, and a log-pattern match over
+failed step names — no agent call:
+
+- `regression` — a genuine failure with no known flake/infra signature.
+  Files a ticket, with the exact same script/args as before LAB-5961
+  (dedup key and behaviour unchanged).
+- `flake` — a failed step name matched a known transient-failure pattern
+  (timeout, connection reset, rate limit, …). No ticket filed.
+- `infra` — either the triggering event was `closed` (a PR closed mid-CI,
+  not a real failure), or no job actually reported `conclusion: failure`
+  (e.g. all jobs `skipped` — a required job reporting `skipped` is never
+  treated as a pass here, it just isn't evidence of a *failure* either).
+  No ticket filed.
+
+Any ambiguity — the classify step erroring, timing out, or returning an
+empty/unrecognised value — resolves to `regression` (file): the filing
+step's own `if:` only skips on an exact `flake`/`infra` match from a
+successful classify step, so a bug in the classifier can never silently
+drop a real ticket. `flake`/`infra` outcomes are recorded in the job's
+summary (class + reason), not just the run log.
+
+Optional input `classify_enabled` (default `true`) lets a caller bypass
+classification entirely and always file, same as before LAB-5961 — no
+existing caller sets it.
 
 **mecha-industries org repos**: this reusable workflow can't be called
 cross-org (`PeterChauYEG/labone-actions` is a personal-account repo; org
