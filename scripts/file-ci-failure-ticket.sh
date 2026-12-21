@@ -22,15 +22,37 @@ search_query=$(jq -n --arg descriptionContains "$ci_failure_marker" '{
   variables: { descriptionContains: $descriptionContains }
 }')
 
-search_response=$(curl -s -X POST https://api.linear.app/graphql \
+search_curl_rc=0
+search_response=$(curl -s --max-time 20 -X POST https://api.linear.app/graphql \
   -H "Authorization: $LINEAR_API_KEY" \
   -H "Content-Type: application/json" \
-  -d "$search_query")
+  -d "$search_query") || search_curl_rc=$?
 
-non_terminal_types='["completed", "cancelled", "duplicate"]'
+if [[ "$search_curl_rc" -ne 0 ]]; then
+  echo "[file-ci-failure-ticket] WARN: Linear dedup lookup failed (curl exit $search_curl_rc) — skipping ticket creation to avoid filing a duplicate" >&2
+  exit 0
+fi
+
+if ! echo "$search_response" | jq -e . > /dev/null 2>&1; then
+  echo "[file-ci-failure-ticket] WARN: Linear dedup lookup returned a non-JSON response — skipping ticket creation to avoid filing a duplicate" >&2
+  exit 0
+fi
+
+search_errors=$(echo "$search_response" | jq -c '.errors? // empty')
+if [[ -n "$search_errors" ]]; then
+  echo "[file-ci-failure-ticket] WARN: Linear dedup lookup returned GraphQL errors: $search_errors — skipping ticket creation to avoid filing a duplicate" >&2
+  exit 0
+fi
+
+if ! echo "$search_response" | jq -e '(.data.issues.nodes // empty) | type == "array"' > /dev/null 2>&1; then
+  echo "[file-ci-failure-ticket] WARN: Linear dedup lookup response had no .data.issues.nodes array — skipping ticket creation to avoid filing a duplicate" >&2
+  exit 0
+fi
+
+non_terminal_types='["completed", "cancelled", "canceled", "duplicate"]'
 
 existing=$(echo "$search_response" | jq -r --argjson terminal "$non_terminal_types" '
-  [.data.issues.nodes[]] as $nodes
+  [.data.issues.nodes[]?] as $nodes
   | ($nodes | map(select(.state.type as $t | ($terminal | index($t)) | not)) | .[0]) // $nodes[0]
   // empty
 ')
