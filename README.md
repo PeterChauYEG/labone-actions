@@ -1,7 +1,7 @@
 # labone-actions
 
 [![CI](https://github.com/PeterChauYEG/labone-actions/actions/workflows/ci.yml/badge.svg)](https://github.com/PeterChauYEG/labone-actions/actions/workflows/ci.yml)
-[![Security scan](https://github.com/PeterChauYEG/labone-actions/actions/workflows/security.yml/badge.svg)](https://github.com/PeterChauYEG/labone-actions/actions/workflows/security.yml)
+[![Security scan](https://github.com/PeterChauYEG/labone-actions/actions/workflows/security-scan.yml/badge.svg)](https://github.com/PeterChauYEG/labone-actions/actions/workflows/security-scan.yml)
 [![Actionlint](https://github.com/PeterChauYEG/labone-actions/actions/workflows/actionlint.yml/badge.svg)](https://github.com/PeterChauYEG/labone-actions/actions/workflows/actionlint.yml)
 
 Shared GitHub Actions workflows/actions for LAB repos, so CI stops being
