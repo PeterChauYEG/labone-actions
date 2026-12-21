@@ -471,7 +471,7 @@ See `.github/workflows/ci-monitor.yml` in this repo for a working example
 
 Ticket dedup here searches for a ticket carrying this repo+workflow's
 `<!-- ci-failure-key: ... -->` marker in **any** state — not just a
-non-`completed`/`cancelled`/`duplicate` one. If a match exists (even one
+non-`completed`/`cancelled`/`canceled`/`duplicate` one. If a match exists (even one
 already marked Done), the script comments on it instead of filing a new
 ticket, preferring an open (non-terminal) match when more than one exists,
 otherwise the most recently updated match. This is deliberate: marking the

@@ -40,14 +40,37 @@ file_ticket_or_comment() {
     variables: { titlePrefix: $titlePrefix }
   }')
 
-  search_response=$(curl -s -X POST https://api.linear.app/graphql \
+  local search_curl_rc=0
+  search_response=$(curl -s --max-time 20 -X POST https://api.linear.app/graphql \
     -H "Authorization: $LINEAR_API_KEY" \
     -H "Content-Type: application/json" \
-    -d "$search_query")
+    -d "$search_query") || search_curl_rc=$?
+
+  if [[ "$search_curl_rc" -ne 0 ]]; then
+    echo "[file-linear-ticket] WARN: Linear dedup lookup failed (curl exit $search_curl_rc) for \"$title_prefix*\" — skipping ticket creation to avoid filing a duplicate" >&2
+    return 0
+  fi
+
+  if ! echo "$search_response" | jq -e . > /dev/null 2>&1; then
+    echo "[file-linear-ticket] WARN: Linear dedup lookup returned a non-JSON response for \"$title_prefix*\" — skipping ticket creation to avoid filing a duplicate" >&2
+    return 0
+  fi
+
+  local search_errors
+  search_errors=$(echo "$search_response" | jq -c '.errors? // empty')
+  if [[ -n "$search_errors" ]]; then
+    echo "[file-linear-ticket] WARN: Linear dedup lookup returned GraphQL errors for \"$title_prefix*\": $search_errors — skipping ticket creation to avoid filing a duplicate" >&2
+    return 0
+  fi
+
+  if ! echo "$search_response" | jq -e '(.data.issues.nodes // empty) | type == "array"' > /dev/null 2>&1; then
+    echo "[file-linear-ticket] WARN: Linear dedup lookup response had no .data.issues.nodes array for \"$title_prefix*\" — skipping ticket creation to avoid filing a duplicate" >&2
+    return 0
+  fi
 
   match=$(echo "$search_response" | jq -c '
     ([.data.issues.nodes[]?] | sort_by(.createdAt)) as $nodes
-    | ($nodes | map(select(.state.type as $t | (["completed", "cancelled", "duplicate"] | index($t)) | not)) | .[0]) // $nodes[0] // empty
+    | ($nodes | map(select(.state.type as $t | (["completed", "cancelled", "canceled", "duplicate"] | index($t)) | not)) | .[0]) // $nodes[0] // empty
   ')
   existing_id=$(echo "$match" | jq -r '.id // empty')
   existing_identifier=$(echo "$match" | jq -r '.identifier // empty')

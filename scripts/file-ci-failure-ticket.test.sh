@@ -131,6 +131,99 @@ else
 fi
 rm -f "$log_file"
 
+log_file="$(mktemp)"
+cat > "$mock_bin/curl" <<'EOF'
+#!/usr/bin/env bash
+echo "CURL_CALLED" >> "$MOCK_LOG"
+exit 7
+EOF
+chmod +x "$mock_bin/curl"
+
+output=$(PATH="$mock_bin:$PATH" MOCK_LOG="$log_file" LINEAR_API_KEY="fake" \
+  GITHUB_REPOSITORY="PeterChauYEG/labone-actions" \
+  bash "$script" "CI" "https://x/run/3" 2>&1)
+status=$?
+[[ $status -eq 0 ]] && echo "PASS: exits 0 when the dedup lookup curl call fails" || { echo "FAIL: expected exit 0, got $status"; fail=1; }
+assert_contains "$output" "WARN: Linear dedup lookup failed" "warns when the dedup lookup curl call fails"
+rm -f "$log_file"
+
+log_file="$(mktemp)"
+cat > "$mock_bin/curl" <<'EOF'
+#!/usr/bin/env bash
+echo "CURL_CALLED" >> "$MOCK_LOG"
+echo 'not json at all'
+EOF
+chmod +x "$mock_bin/curl"
+
+output=$(PATH="$mock_bin:$PATH" MOCK_LOG="$log_file" LINEAR_API_KEY="fake" \
+  GITHUB_REPOSITORY="PeterChauYEG/labone-actions" \
+  bash "$script" "CI" "https://x/run/4" 2>&1)
+status=$?
+[[ $status -eq 0 ]] && echo "PASS: exits 0 when the dedup lookup response is not JSON" || { echo "FAIL: expected exit 0, got $status"; fail=1; }
+assert_contains "$output" "WARN: Linear dedup lookup returned a non-JSON response" "warns when the dedup lookup response is not JSON"
+rm -f "$log_file"
+
+log_file="$(mktemp)"
+cat > "$mock_bin/curl" <<'EOF'
+#!/usr/bin/env bash
+echo "CURL_CALLED" >> "$MOCK_LOG"
+echo '{"errors":[{"message":"boom"}]}'
+EOF
+chmod +x "$mock_bin/curl"
+
+output=$(PATH="$mock_bin:$PATH" MOCK_LOG="$log_file" LINEAR_API_KEY="fake" \
+  GITHUB_REPOSITORY="PeterChauYEG/labone-actions" \
+  bash "$script" "CI" "https://x/run/5" 2>&1)
+status=$?
+[[ $status -eq 0 ]] && echo "PASS: exits 0 when the dedup lookup returns GraphQL errors" || { echo "FAIL: expected exit 0, got $status"; fail=1; }
+assert_contains "$output" "WARN: Linear dedup lookup returned GraphQL errors" "warns when the dedup lookup returns GraphQL errors"
+rm -f "$log_file"
+
+log_file="$(mktemp)"
+cat > "$mock_bin/curl" <<'EOF'
+#!/usr/bin/env bash
+echo "CURL_CALLED" >> "$MOCK_LOG"
+echo '{"data":{"issues":{"nodes":"not-an-array"}}}'
+EOF
+chmod +x "$mock_bin/curl"
+
+output=$(PATH="$mock_bin:$PATH" MOCK_LOG="$log_file" LINEAR_API_KEY="fake" \
+  GITHUB_REPOSITORY="PeterChauYEG/labone-actions" \
+  bash "$script" "CI" "https://x/run/6" 2>&1)
+status=$?
+[[ $status -eq 0 ]] && echo "PASS: exits 0 when .data.issues.nodes is not an array" || { echo "FAIL: expected exit 0, got $status"; fail=1; }
+assert_contains "$output" "WARN: Linear dedup lookup response had no .data.issues.nodes array" "warns when .data.issues.nodes is not an array"
+rm -f "$log_file"
+
+log_file="$(mktemp)"
+cat > "$mock_bin/curl" <<'EOF'
+#!/usr/bin/env bash
+payload=""
+for arg in "$@"; do
+  if [[ "$arg" == "@-" ]]; then
+    payload="$(cat)"
+    break
+  fi
+done
+haystack="$*$payload"
+echo "$haystack" >> "$MOCK_LOG"
+if [[ "$haystack" == *"commentCreate"* || "$haystack" == *"issueId"* ]]; then
+  echo '{"data":{"commentCreate":{"success":true}}}'
+  exit 0
+fi
+echo '{"data":{"issues":{"nodes":[
+  {"id":"canceled-1","identifier":"LAB-700","url":"https://linear.app/x/LAB-700","state":{"type":"canceled"}},
+  {"id":"open-1","identifier":"LAB-701","url":"https://linear.app/x/LAB-701","state":{"type":"started"}}
+]}}}'
+EOF
+chmod +x "$mock_bin/curl"
+
+output=$(PATH="$mock_bin:$PATH" MOCK_LOG="$log_file" LINEAR_API_KEY="fake" \
+  GITHUB_REPOSITORY="PeterChauYEG/labone-actions" \
+  bash "$script" "CI" "https://x/run/7" 2>&1)
+assert_contains "$output" "existing ticket LAB-701" "a canceled ticket is treated as terminal, open ticket is preferred"
+rm -f "$log_file"
+
 if [[ $fail -ne 0 ]]; then
   echo "One or more tests FAILED"
   exit 1
